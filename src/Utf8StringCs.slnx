@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Sandbox/Sandbox.csproj" Id="61b41d43-35f1-469b-8c9a-d0fbf338e974" />
+  <Project Path="UnitTest/UnitTest.csproj" Id="b833a9e9-007f-4468-999b-a9ea5d67dec7" />
+  <Project Path="Utf8StringCs/Utf8StringCs.csproj" />
+</Solution>
