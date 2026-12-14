@@ -34,7 +34,7 @@ Utf8String s1 = "foo"u8.AsUtf8Literal();
 
 `Utf8String` のフィールドを参照1つに限定するのは構造体のティアリングによるマルチスレッドでのメモリ不整合を防ぐためである。
 
-u8 リテラル由来と動的文字列のいずれの場合においても、`Utf8String` は常に null-terminated な文字列として機能する。これは C/C++ 等のライブラリとの相互運用のためである。null-terminated ではあるが、C# コード内から取得できるバイト長には `\0` は含めない。C# の safe コード内において、終端文字のアドレスにアクセスする方法は提供しない。
+u8 リテラル由来と動的文字列のいずれの場合においても、`Utf8String` は常に null-terminated な文字列として機能する。これは C/C++ 等のライブラリとの相互運用のためである。null-terminated ではあるが、C# コード内から取得できるバイト長には `\0` は含めない。`string` 型と同様、相互運用や unsafe コードを使用しない C# コードにおいて、終端文字の存在を気にする必要はない。
 
 ### パックされた文字列リテラル
 
@@ -69,16 +69,15 @@ public static Utf8String AsUtf8Literal(this ReadOnlySpan<byte> utf8Literal)
 {
     if (MemoryExtensions.SequenceEqual(utf8Literal, "hello"u8))
     {
-        // hello
         return Utf8String.FromPackedLiteral("<パックされた文字列>");
     }
     return Unreachable();
 }
 ```
-Tier 1 JIT コンパイルでは、インライン化と定数畳み込みによって全てが消え、u8 リテラルから Utf8String を作成してもゼロコストであり、ユーザーコード側では直接 u8 リテラルを使用した場合と完全に同じになる。
+Tier 1 JIT コンパイルでは、インライン化と定数畳み込みが行われ、u8 リテラルから Utf8String を作成してもほとんどの場合はゼロコストであり、ユーザーコード側では直接 u8 リテラルを使用した場合とほぼ同等になる。
 
 > [!CAUTION]
-> `FromPackedLiteral` メソッドは `[EditorBrowsable(EditorBrowsableState.Never)]` でマークされており、ユーザーが直接呼び出すことは想定しない。ソースジェネレータの生成コードから呼び出すために `public` になっているが、バージョン間による API の互換性は保証しない。
+> `FromPackedLiteral` メソッドは `[EditorBrowsable(EditorBrowsableState.Never)]` でマークされており、ユーザーが直接呼び出すことは想定しない。ソースジェネレータの生成コードから呼び出すために `public` になっているが、バージョン間による API の互換性は保証しない。ユーザーコードから呼び出すコードを書くと、アナライザがコンパイルエラーを出力する。
 
 ### アナライザによる静的安全性の保障
 

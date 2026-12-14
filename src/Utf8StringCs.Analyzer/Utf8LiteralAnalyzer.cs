@@ -34,8 +34,16 @@ public sealed class Utf8LiteralAnalyzer : DiagnosticAnalyzer
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor InternalMethodCall = new(
+        id: "UTF8S004",
+        title: "Method is for generated code only",
+        messageFormat: "'{0}' can only be called from the generated code",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
-        ImmutableArray.Create(NotUtf8Literal, MethodReference, InvalidPackedLiteral);
+        ImmutableArray.Create(NotUtf8Literal, MethodReference, InvalidPackedLiteral, InternalMethodCall);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -63,6 +71,10 @@ public sealed class Utf8LiteralAnalyzer : DiagnosticAnalyzer
         }
         else if (IsFromPackedLiteral(method, utf8String))
         {
+            if (IsInLiteralClass(context.ContainingSymbol) == false)
+            {
+                Report(context, InternalMethodCall, invocation.Syntax, method.Name);
+            }
             var packed = GetArgument(invocation, 0);
             if (packed is null || packed.Value.ConstantValue is not { HasValue: true, Value: string value } || PackedLiteralFormat.IsValid(value) == false)
             {
@@ -84,12 +96,26 @@ public sealed class Utf8LiteralAnalyzer : DiagnosticAnalyzer
     private static bool IsAsUtf8Literal(IMethodSymbol method)
     {
         var original = method.ReducedFrom ?? method;
-        var type = original.ContainingType;
         return original.Name == Utf8LiteralSyntax.AsUtf8LiteralMethodName
-            && type is not null
+            && IsLiteralClass(original.ContainingType);
+    }
+
+    private static bool IsLiteralClass(INamedTypeSymbol? type)
+    {
+        return type is not null
             && type.Name == Utf8LiteralSyntax.LiteralClassName
             && type.ContainingType is null
             && type.ContainingNamespace is { ContainingNamespace.IsGlobalNamespace: true, Name: Utf8LiteralSyntax.Namespace };
+    }
+
+    private static bool IsInLiteralClass(ISymbol? symbol)
+    {
+        var type = symbol as INamedTypeSymbol ?? symbol?.ContainingType;
+        while (type?.ContainingType is not null)
+        {
+            type = type.ContainingType;
+        }
+        return IsLiteralClass(type);
     }
 
     private static bool IsFromPackedLiteral(IMethodSymbol method, INamedTypeSymbol? utf8String)
