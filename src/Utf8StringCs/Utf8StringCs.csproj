@@ -8,4 +8,13 @@
     <LangVersion>preview</LangVersion>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\Utf8StringCs.Analyzer\Utf8StringCs.Analyzer.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\Utf8StringCs.Analyzer\bin\$(Configuration)\netstandard2.0\Utf8StringCs.Analyzer.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Include="build\Utf8StringCs.targets" Pack="true" PackagePath="build;buildTransitive" />
+  </ItemGroup>
+
 </Project>

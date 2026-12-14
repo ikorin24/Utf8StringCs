@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Utf8StringCs\Utf8StringCs.csproj" />
+    <ProjectReference Include="..\Utf8StringCs.Analyzer\Utf8StringCs.Analyzer.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,0 +1,7 @@
+<Project>
+
+  <Target Name="_Utf8StringCsEnsureCSharp" BeforeTargets="CoreCompile" Condition="'$(Language)' != 'C#'">
+    <Error Code="UTF8S000" Text="Utf8StringCs supports only C#. The project language '$(Language)' is not supported." />
+  </Target>
+
+</Project>

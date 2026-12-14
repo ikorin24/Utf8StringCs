@@ -25,21 +25,21 @@ namespace UnitTest
             Assert.Equal(s, (ReadOnlySpan<byte>)[]);
             Assert.Equal(s, Utf8String.Create(""u8));
             Assert.Equal(s, ""u8);
-            Assert.Equal(s, Utf8String.FromLiteralUnchecked(""u8, 0, typeof(Utf8StringTest)));
+            Assert.Equal(s, ""u8.AsUtf8Literal());
 
             Assert.True(s == default);
             Assert.True(s == Utf8String.Empty);
             Assert.True(s == []);
             Assert.True(s == Utf8String.Create(""u8));
             Assert.True(s == ""u8);
-            Assert.True(s == Utf8String.FromLiteralUnchecked(""u8, 0, typeof(Utf8StringTest)));
+            Assert.True(s == ""u8.AsUtf8Literal());
 
             Assert.True(s.Equals(default));
             Assert.True(s.Equals(Utf8String.Empty));
             Assert.True(s.Equals([]));
             Assert.True(s.Equals(Utf8String.Create(""u8)));
             Assert.True(s.Equals(""u8));
-            Assert.True(s.Equals(Utf8String.FromLiteralUnchecked(""u8, 0, typeof(Utf8StringTest))));
+            Assert.True(s.Equals(""u8.AsUtf8Literal()));
 
             unsafe
             {

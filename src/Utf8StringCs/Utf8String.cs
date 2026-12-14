@@ -78,6 +78,10 @@ public readonly partial struct Utf8String : IEquatable<Utf8String>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public static Utf8String FromLiteralUnchecked(ReadOnlySpan<byte> utf8Literal, int runeLength, Type anchor)
     {
+        if (utf8Literal.IsEmpty)
+        {
+            return default;
+        }
         return new Utf8String(new LiteralHolder(utf8Literal, runeLength, anchor));
     }
 
@@ -272,9 +276,8 @@ public readonly partial struct Utf8String : IEquatable<Utf8String>
         {
             unsafe
             {
-                _ptr = utf8Literal.IsEmpty ?
-                    null :
-                    (byte*)Unsafe.AsPointer(in MemoryMarshal.AsRef<byte>(utf8Literal));
+                Debug.Assert(utf8Literal.IsEmpty == false);
+                _ptr = (byte*)Unsafe.AsPointer(in MemoryMarshal.AsRef<byte>(utf8Literal));
                 _byteLength = utf8Literal.Length;
                 _runeLength = runeLength;
                 _anchor = anchor;
