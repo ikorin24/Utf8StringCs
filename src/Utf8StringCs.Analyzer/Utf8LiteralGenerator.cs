@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Immutable;
-using System.Globalization;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -17,7 +16,7 @@ public sealed class Utf8LiteralGenerator : IIncrementalGenerator
             .CreateSyntaxProvider(
                 static (node, _) => Utf8LiteralSyntax.IsAsUtf8LiteralCallCandidate(node),
                 static (ctx, _) => Utf8LiteralSyntax.TryGetLiteralOfAsUtf8LiteralCall(ctx.Node, out var value) ? value : null)
-            .Where(static value => value is not null)
+            .Where(static value => value is not null && Utf8LiteralSyntax.IsWellFormedUtf16(value))
             .Collect()
             .Select(static (values, _) => new LiteralSet(values!));
 
@@ -30,7 +29,6 @@ public sealed class Utf8LiteralGenerator : IIncrementalGenerator
     private static string Emit(ImmutableArray<string> literals)
     {
         const string Utf8String = "global::Utf8StringCs.Utf8String";
-        var anchor = $"typeof(global::{Utf8LiteralSyntax.Namespace}.{Utf8LiteralSyntax.LiteralClassName})";
 
         var sb = new StringBuilder();
         sb.Append($$"""
@@ -46,12 +44,14 @@ public sealed class Utf8LiteralGenerator : IIncrementalGenerator
                     {
 
             """);
-        for (var i = 0; i < literals.Length; i++)
+        foreach (var literal in literals)
         {
+            var u8 = SymbolDisplay.FormatLiteral(literal, quote: true) + "u8";
+            var packed = PackedLiteralFormat.ToCSharpLiteral(PackedLiteralFormat.Pack(literal));
             sb.Append($$"""
-                            if (global::System.MemoryExtensions.SequenceEqual(utf8Literal, {{ToU8Literal(literals[i])}}))
+                            if (global::System.MemoryExtensions.SequenceEqual(utf8Literal, {{u8}}))
                             {
-                                return {{CacheClassName(i)}}.Value;
+                                return {{Utf8String}}.{{Utf8LiteralSyntax.FromPackedLiteralMethodName}}({{packed}});
                             }
 
                 """);
@@ -65,32 +65,12 @@ public sealed class Utf8LiteralGenerator : IIncrementalGenerator
                     {
                         throw new global::System.Diagnostics.UnreachableException();
                     }
-
-            """);
-        for (var i = 0; i < literals.Length; i++)
-        {
-            var u8 = ToU8Literal(literals[i]);
-            var runeLength = Utf8LiteralSyntax.CountRunes(literals[i]).ToString(CultureInfo.InvariantCulture);
-            sb.Append($$"""
-
-                        private static class {{CacheClassName(i)}}
-                        {
-                            public static readonly {{Utf8String}} Value = {{Utf8String}}.{{Utf8LiteralSyntax.FromLiteralUncheckedMethodName}}({{u8}}, {{runeLength}}, {{anchor}});
-                        }
-
-                """);
-        }
-        sb.Append("""
                 }
             }
 
             """);
         return sb.ToString();
     }
-
-    private static string ToU8Literal(string value) => SymbolDisplay.FormatLiteral(value, quote: true) + "u8";
-
-    private static string CacheClassName(int index) => "__L" + index.ToString(CultureInfo.InvariantCulture);
 
     private sealed class LiteralSet : IEquatable<LiteralSet>
     {

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Runtime.CompilerServices;
 using Utf8StringCs;
 
 namespace UnitTest
@@ -11,6 +12,12 @@ namespace UnitTest
             { Utf8String.Empty },
             { Utf8String.Create(""u8) },
         };
+
+        [Fact]
+        public void StructSize()
+        {
+            Assert.Equal(IntPtr.Size, Unsafe.SizeOf<Utf8String>());
+        }
 
         [Theory]
         [MemberData(nameof(EmptyCases))]

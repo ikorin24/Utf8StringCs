@@ -10,7 +10,7 @@ internal static class Utf8LiteralSyntax
     public const string LiteralClassName = "__Utf8Literal";
     public const string AsUtf8LiteralMethodName = "AsUtf8Literal";
     public const string Utf8StringMetadataName = "Utf8StringCs.Utf8String";
-    public const string FromLiteralUncheckedMethodName = "FromLiteralUnchecked";
+    public const string FromPackedLiteralMethodName = "FromPackedLiteral";
 
     public static bool IsAsUtf8LiteralCallCandidate(SyntaxNode node)
     {
@@ -76,6 +76,26 @@ internal static class Utf8LiteralSyntax
         }
         value = "";
         return false;
+    }
+
+    public static bool IsWellFormedUtf16(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsHighSurrogate(value[i]))
+            {
+                if (i + 1 >= value.Length || char.IsLowSurrogate(value[i + 1]) == false)
+                {
+                    return false;
+                }
+                i++;
+            }
+            else if (char.IsLowSurrogate(value[i]))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static int CountRunes(string value)

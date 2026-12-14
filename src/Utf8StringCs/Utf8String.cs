@@ -11,7 +11,8 @@ namespace Utf8StringCs;
 
 public readonly partial struct Utf8String : IEquatable<Utf8String>
 {
-    private readonly IHolder? _inner;
+    // string or BufferHolder
+    private readonly object? _inner;
 
     private const byte NullTermination = (byte)'\0';
     private static ReadOnlySpan<byte> EmptyBytes => "\0"u8;
@@ -25,22 +26,22 @@ public readonly partial struct Utf8String : IEquatable<Utf8String>
         _inner = buffer;
     }
 
-    private Utf8String(LiteralHolder literal)
+    private Utf8String(string packedLiteral)
     {
-        _inner = literal;
+        _inner = packedLiteral;
     }
 
     public int ByteLength => _inner switch
     {
         BufferHolder buffer => buffer.ByteLength,
-        LiteralHolder literal => literal.ByteLength,
+        string packed => PackedLiteral.ByteLength(packed),
         _ => 0,
     };
 
     public int RuneLength => _inner switch
     {
         BufferHolder buffer => buffer.RuneLength,
-        LiteralHolder literal => literal.RuneLength,
+        string packed => PackedLiteral.RuneLength(packed),
         _ => 0,
     };
 
@@ -72,17 +73,22 @@ public readonly partial struct Utf8String : IEquatable<Utf8String>
         }
     }
 
-    // This method is only called from generated code.
-    // It should not be called from user code for memory safety.
+    // This method should be only called from generated code.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [EditorBrowsable(EditorBrowsableState.Never)]
-    public static Utf8String FromLiteralUnchecked(ReadOnlySpan<byte> utf8Literal, int runeLength, Type anchor)
+    public static Utf8String FromPackedLiteral(string packedLiteral)
     {
-        if (utf8Literal.IsEmpty)
+        PackedLiteral.Validate(packedLiteral);
+        if (PackedLiteral.ByteLength(packedLiteral) == 0)
         {
             return default;
         }
-        return new Utf8String(new LiteralHolder(utf8Literal, runeLength, anchor));
+        // The packed literal is packed as little endian, so it is unpacked to BufferHolder on big endian platforms.
+        if (BitConverter.IsLittleEndian == false)
+        {
+            return new Utf8String(PackedLiteral.Unpack(packedLiteral));
+        }
+        return new Utf8String(packedLiteral);
     }
 
     public ref readonly byte ByteAt(int index)
@@ -91,9 +97,9 @@ public readonly partial struct Utf8String : IEquatable<Utf8String>
         {
             return ref buffer.ByteAt(index);
         }
-        else if (_inner is LiteralHolder literal)
+        else if (_inner is string packed)
         {
-            return ref literal.ByteAt(index);
+            return ref PackedLiteral.ByteAt(packed, index);
         }
         else
         {
@@ -114,7 +120,7 @@ public readonly partial struct Utf8String : IEquatable<Utf8String>
         return _inner switch
         {
             BufferHolder buffer => buffer.AsSpan(),
-            LiteralHolder literal => literal.AsSpan(),
+            string packed => PackedLiteral.AsSpan(packed),
             _ => ReadOnlySpan<byte>.Empty,
         };
     }
@@ -125,9 +131,9 @@ public readonly partial struct Utf8String : IEquatable<Utf8String>
         {
             return ref buffer.GetRef();
         }
-        else if (_inner is LiteralHolder literal)
+        else if (_inner is string packed)
         {
-            return ref literal.GetRef();
+            return ref PackedLiteral.GetRef(packed);
         }
         else
         {
@@ -151,11 +157,7 @@ public readonly partial struct Utf8String : IEquatable<Utf8String>
 
     public static implicit operator ReadOnlySpan<byte>(Utf8String str) => str.AsSpan();
 
-    private interface IHolder
-    {
-    }
-
-    private sealed class BufferHolder : IHolder
+    private sealed class BufferHolder
     {
         private readonly byte[] _bytes;
         private readonly int _byteLength;
@@ -262,57 +264,104 @@ public readonly partial struct Utf8String : IEquatable<Utf8String>
         }
     }
 
-    private sealed class LiteralHolder : IHolder
+    private static class PackedLiteral
     {
-        private readonly byte* _ptr;
-        private readonly int _byteLength;
-        private readonly int _runeLength;
-        private readonly Type _anchor;
+        // Packed UTF-8 literal format
+        //
+        // A UTF-8 byte sequence is packed into a UTF-16 string literal.
+        // Each index below is a char (2 bytes) index of the string.
+        //
+        //   index | content
+        //   ------+------------------------------------------------------
+        //     0   | byte length, low 16 bits
+        //     1   | byte length, high 16 bits
+        //     2   | rune length, low 16 bits
+        //     3   | rune length, high 16 bits
+        //     4.. | UTF-8 bytes, two bytes per char in little-endian order
+        //         | (the first byte in the low 8 bits, the second byte in the high 8 bits)
+        //
+        // The number of data chars is (byte length + 1) / 2.
+        //
+        // Null termination:
+        //   - even byte length: the '\0' char that the runtime appends to every string
+        //   - odd byte length: the high 8 bits of the last char, which must be 0
+        //
+        // Example: "hello"u8 (68 65 6C 6C 6F)
+        //
+        //   "\u0005\u0000\u0005\u0000\u6568\u6C6C\u006F"
+        //    |<byte_len> |<rune_len> | "he"| "ll"| "o\0"
+        //
+        // An empty literal is represented as default(Utf8String), not as a packed string.
+        // On big-endian platforms, the data is unpacked into a byte[] instead.
 
-        public int ByteLength => _byteLength;
-        public int RuneLength => _runeLength;
+        private const int HeaderLength = 4;
 
-        public unsafe LiteralHolder(ReadOnlySpan<byte> utf8Literal, int runeLength, Type anchor)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void Validate(string packed)
         {
-            unsafe
+            ArgumentNullException.ThrowIfNull(packed);
+            if (packed.Length < HeaderLength)
             {
-                Debug.Assert(utf8Literal.IsEmpty == false);
-                _ptr = (byte*)Unsafe.AsPointer(in MemoryMarshal.AsRef<byte>(utf8Literal));
-                _byteLength = utf8Literal.Length;
-                _runeLength = runeLength;
-                _anchor = anchor;
+                ThrowHelper.ArgumentException(ThrowHelper.InvalidPackedLiteral, nameof(packed));
+            }
+            var byteLength = (uint)ByteLength(packed);
+            var runeLength = (uint)RuneLength(packed);
+            var dataLength = (uint)(packed.Length - HeaderLength);
+            if ((((ulong)byteLength + 1) >> 1) != dataLength
+                || runeLength > byteLength
+                || ((byteLength & 1) != 0 && (packed[^1] >> 8) != 0))
+            {
+                ThrowHelper.ArgumentException(ThrowHelper.InvalidPackedLiteral, nameof(packed));
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public ref readonly byte ByteAt(int index)
+        public static int ByteLength(string packed) => ReadInt32(packed, 0);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int RuneLength(string packed) => ReadInt32(packed, 2);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ref readonly byte ByteAt(string packed, int index)
         {
-            if ((uint)index >= (uint)_byteLength)
+            if ((uint)index >= (uint)ByteLength(packed))
             {
                 ThrowHelper.ArgumentOutOfRangeException(nameof(index), index);
             }
-            unsafe
-            {
-                return ref Unsafe.Add(ref Unsafe.AsRef<byte>(_ptr), index);
-            }
+            return ref Unsafe.Add(ref Unsafe.AsRef(in GetRef(packed)), index);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public ReadOnlySpan<byte> AsSpan()
+        public static ReadOnlySpan<byte> AsSpan(string packed)
         {
-            unsafe
-            {
-                return MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef<byte>(_ptr), _byteLength);
-            }
+            return MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef(in GetRef(packed)), ByteLength(packed));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public ref readonly byte GetRef()
+        public static ref readonly byte GetRef(string packed)
         {
-            unsafe
+            return ref Unsafe.As<char, byte>(ref Unsafe.Add(ref Unsafe.AsRef(in packed.GetPinnableReference()), HeaderLength));
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static BufferHolder Unpack(string packed)
+        {
+            var byteLength = ByteLength(packed);
+            var bytes = new byte[byteLength + 1];
+            for (var i = 0; i < byteLength; i++)
             {
-                return ref Unsafe.AsRef<byte>(_ptr);
+                var c = packed[HeaderLength + (i >> 1)];
+                bytes[i] = (byte)((i & 1) == 0 ? c : c >> 8);
             }
+            bytes[^1] = NullTermination;
+            return new BufferHolder(bytes, byteLength, RuneLength(packed));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int ReadInt32(string packed, int index)
+        {
+            ref var low = ref Unsafe.Add(ref Unsafe.AsRef(in packed.GetPinnableReference()), index);
+            return low | (Unsafe.Add(ref low, 1) << 16);
         }
     }
 }
@@ -322,22 +371,5 @@ public static class Utf8StringExtensions
     public static Utf8String ToUtf8String(this ReadOnlySpan<char> value)
     {
         return Utf8String.Create(value);
-    }
-}
-
-internal static class ThrowHelper
-{
-    public const string InvalidUtf8Sequence = "invalid UTF-8 sequence";
-
-    [DoesNotReturn]
-    public static void ArgumentException(string message, string paramName)
-    {
-        throw new ArgumentException(message, paramName);
-    }
-
-    [DoesNotReturn]
-    public static void ArgumentOutOfRangeException(string paramName, int value)
-    {
-        throw new ArgumentOutOfRangeException(paramName, $"argument out of range, '{paramName}' is {value}");
     }
 }
