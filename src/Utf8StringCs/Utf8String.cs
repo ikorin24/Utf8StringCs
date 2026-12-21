@@ -45,6 +45,8 @@ public readonly partial struct Utf8String : IEquatable<Utf8String>
         _ => 0,
     };
 
+    public bool IsAscii => ByteLength == RuneLength;
+
     public static Utf8String Create(ReadOnlySpan<byte> utf8Bytes)
     {
         if (TryCreate(utf8Bytes, out var utf8String) == false)
