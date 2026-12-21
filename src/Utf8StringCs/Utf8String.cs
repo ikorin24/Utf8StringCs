@@ -372,4 +372,9 @@ public static class Utf8StringExtensions
     {
         return Utf8String.Create(value);
     }
+
+    public static Utf8String ToUtf8String(this ReadOnlySpan<byte> utf8Bytes)
+    {
+        return Utf8String.Create(utf8Bytes);
+    }
 }

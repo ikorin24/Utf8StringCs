@@ -11,4 +11,6 @@
     <ProjectReference Include="..\Utf8StringCs.Analyzer\Utf8StringCs.Analyzer.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
+  <Import Project="..\Utf8StringCs\build\Utf8StringCs.targets" />
+
 </Project>

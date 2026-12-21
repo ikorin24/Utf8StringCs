@@ -9,17 +9,10 @@ namespace Utf8StringCs.Analyzer;
 public sealed class Utf8LiteralAnalyzer : DiagnosticAnalyzer
 {
     private const string Category = "Utf8StringCs.Usage";
-
-    public static readonly DiagnosticDescriptor NotUtf8Literal = new(
-        id: "UTF8S001",
-        title: "Argument must be a u8 literal",
-        messageFormat: "'{0}' can only be used with a u8 literal (like \"literal\"u8)",
-        category: Category,
-        defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
+    private const string PerformanceCategory = "Utf8StringCs.Performance";
 
     public static readonly DiagnosticDescriptor MethodReference = new(
-        id: "UTF8S002",
+        id: "UTF8S001",
         title: "Method cannot be referenced",
         messageFormat: "'{0}' cannot be used as a method group",
         category: Category,
@@ -27,7 +20,7 @@ public sealed class Utf8LiteralAnalyzer : DiagnosticAnalyzer
         isEnabledByDefault: true);
 
     public static readonly DiagnosticDescriptor InvalidPackedLiteral = new(
-        id: "UTF8S003",
+        id: "UTF8S002",
         title: "Argument must be a valid packed UTF-8 literal",
         messageFormat: "The argument of '{0}' must be a constant string in the packed UTF-8 literal format",
         category: Category,
@@ -35,15 +28,23 @@ public sealed class Utf8LiteralAnalyzer : DiagnosticAnalyzer
         isEnabledByDefault: true);
 
     public static readonly DiagnosticDescriptor InternalMethodCall = new(
-        id: "UTF8S004",
+        id: "UTF8S003",
         title: "Method is for generated code only",
         messageFormat: "'{0}' can only be called from the generated code",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor UseUtf8Literal = new(
+        id: "UTF8S004",
+        title: "Use a u8 literal instead of a string literal",
+        messageFormat: "Use a u8 literal (\"\"u8) instead of a string literal to create a Utf8String without conversion and allocation",
+        category: PerformanceCategory,
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
-        ImmutableArray.Create(NotUtf8Literal, MethodReference, InvalidPackedLiteral, InternalMethodCall);
+        ImmutableArray.Create(MethodReference, InvalidPackedLiteral, InternalMethodCall, UseUtf8Literal);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -52,33 +53,44 @@ public sealed class Utf8LiteralAnalyzer : DiagnosticAnalyzer
         context.RegisterCompilationStartAction(static compilationContext =>
         {
             var utf8String = compilationContext.Compilation.GetTypeByMetadataName(Utf8LiteralSyntax.Utf8StringMetadataName);
-            compilationContext.RegisterOperationAction(ctx => AnalyzeInvocation(ctx, utf8String), OperationKind.Invocation);
+            var utf8StringExtensions = compilationContext.Compilation.GetTypeByMetadataName(Utf8LiteralSyntax.Utf8StringExtensionsMetadataName);
+            compilationContext.RegisterOperationAction(ctx => AnalyzeInvocation(ctx, utf8String, utf8StringExtensions), OperationKind.Invocation);
             compilationContext.RegisterOperationAction(ctx => AnalyzeMethodReference(ctx, utf8String), OperationKind.MethodReference);
         });
     }
 
-    private static void AnalyzeInvocation(OperationAnalysisContext context, INamedTypeSymbol? utf8String)
+    private static void AnalyzeInvocation(OperationAnalysisContext context, INamedTypeSymbol? utf8String, INamedTypeSymbol? utf8StringExtensions)
     {
         var invocation = (IInvocationOperation)context.Operation;
         var method = invocation.TargetMethod;
-        if (IsAsUtf8Literal(method))
+        if (Utf8LiteralSyntax.IsToUtf8StringFromChars(method, utf8StringExtensions))
         {
-            var literal = GetArgument(invocation, 0);
-            if (literal is null || IsUtf8Literal(literal.Value) == false)
+            if (context.IsGeneratedCode == false
+                && Utf8LiteralSyntax.GetArgument(invocation, 0)?.Value is IConversionOperation { Operand: var operand }
+                && Utf8LiteralSyntax.IsStringLiteralOperation(operand)
+                && operand.ConstantValue is { HasValue: true, Value: string value }
+                && Utf8LiteralSyntax.IsWellFormedUtf16(value))
             {
-                Report(context, NotUtf8Literal, literal?.Value.Syntax ?? invocation.Syntax, method.Name);
+                Report(context, UseUtf8Literal, operand.Syntax);
             }
         }
         else if (IsFromPackedLiteral(method, utf8String))
         {
-            if (IsInLiteralClass(context.ContainingSymbol) == false)
+            if (Utf8LiteralSyntax.IsInInterceptorsClass(context.ContainingSymbol) == false)
             {
                 Report(context, InternalMethodCall, invocation.Syntax, method.Name);
             }
-            var packed = GetArgument(invocation, 0);
+            var packed = Utf8LiteralSyntax.GetArgument(invocation, 0);
             if (packed is null || packed.Value.ConstantValue is not { HasValue: true, Value: string value } || PackedLiteralFormat.IsValid(value) == false)
             {
                 Report(context, InvalidPackedLiteral, packed?.Value.Syntax ?? invocation.Syntax, method.Name);
+            }
+        }
+        else if (Utf8LiteralSyntax.IsInterceptor(method))
+        {
+            if (Utf8LiteralSyntax.IsInInterceptorsClass(context.ContainingSymbol) == false)
+            {
+                Report(context, InternalMethodCall, invocation.Syntax, method.Name);
             }
         }
     }
@@ -87,35 +99,10 @@ public sealed class Utf8LiteralAnalyzer : DiagnosticAnalyzer
     {
         var reference = (IMethodReferenceOperation)context.Operation;
         var method = reference.Method;
-        if (IsAsUtf8Literal(method) || IsFromPackedLiteral(method, utf8String))
+        if (IsFromPackedLiteral(method, utf8String) || Utf8LiteralSyntax.IsInterceptor(method))
         {
             Report(context, MethodReference, reference.Syntax, method.Name);
         }
-    }
-
-    private static bool IsAsUtf8Literal(IMethodSymbol method)
-    {
-        var original = method.ReducedFrom ?? method;
-        return original.Name == Utf8LiteralSyntax.AsUtf8LiteralMethodName
-            && IsLiteralClass(original.ContainingType);
-    }
-
-    private static bool IsLiteralClass(INamedTypeSymbol? type)
-    {
-        return type is not null
-            && type.Name == Utf8LiteralSyntax.LiteralClassName
-            && type.ContainingType is null
-            && type.ContainingNamespace is { ContainingNamespace.IsGlobalNamespace: true, Name: Utf8LiteralSyntax.Namespace };
-    }
-
-    private static bool IsInLiteralClass(ISymbol? symbol)
-    {
-        var type = symbol as INamedTypeSymbol ?? symbol?.ContainingType;
-        while (type?.ContainingType is not null)
-        {
-            type = type.ContainingType;
-        }
-        return IsLiteralClass(type);
     }
 
     private static bool IsFromPackedLiteral(IMethodSymbol method, INamedTypeSymbol? utf8String)
@@ -123,34 +110,6 @@ public sealed class Utf8LiteralAnalyzer : DiagnosticAnalyzer
         return utf8String is not null
             && method.Name == Utf8LiteralSyntax.FromPackedLiteralMethodName
             && SymbolEqualityComparer.Default.Equals(method.ContainingType, utf8String);
-    }
-
-    private static IArgumentOperation? GetArgument(IInvocationOperation invocation, int ordinal)
-    {
-        foreach (var argument in invocation.Arguments)
-        {
-            if (argument.Parameter?.Ordinal == ordinal)
-            {
-                return argument;
-            }
-        }
-        return null;
-    }
-
-    private static bool IsUtf8Literal(IOperation operation)
-    {
-        return IsUtf8LiteralOperation(operation) && Utf8LiteralSyntax.TryGetValue(operation.Syntax, out _);
-    }
-
-    private static bool IsUtf8LiteralOperation(IOperation operation)
-    {
-        return operation switch
-        {
-            IUtf8StringOperation => true,
-            IBinaryOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null } binary =>
-                IsUtf8LiteralOperation(binary.LeftOperand) && IsUtf8LiteralOperation(binary.RightOperand),
-            _ => false,
-        };
     }
 
     private static void Report(OperationAnalysisContext context, DiagnosticDescriptor descriptor, SyntaxNode node, params object[] args)

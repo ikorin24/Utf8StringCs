@@ -5,16 +5,16 @@ namespace Sandbox
 {
     public sealed class Program
     {
-        private readonly static Utf8String Hello = "hello"u8.AsUtf8Literal();
+        private readonly static Utf8String Hello = "hello"u8.ToUtf8String();
 
         private static void Main()
         {
             Dump(Hello);
 
-            var foo = "foo"u8.AsUtf8Literal();
+            var foo = "foo"u8.ToUtf8String();
             Dump(foo);
 
-            var world = ", world".ToUtf8String();
+            var world = ", world"u8.ToUtf8String();
             Dump(world);
 
             var bar = Hello + world;

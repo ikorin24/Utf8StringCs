@@ -19,7 +19,7 @@ class Class1
 }
 
 // u8 リテラルから Utf8String を作成できる
-Utf8String s1 = "foo"u8.AsUtf8Literal();
+Utf8String s1 = "foo"u8.ToUtf8String();
 ```
 
 ## 内部設計
@@ -57,37 +57,60 @@ collectible な `AssemblyLoadContext` に読み込まれたアセンブリでは
 
 ### ソースジェネレータによる生成
 
-u8 リテラルから `Utf8String` を作成するためのメソッドである `AsUtf8Literal()` は、ソースジェネレータによって生成する。ソースジェネレータは、`AsUtf8Literal()` の呼び出し箇所から u8 リテラルを収集し、それぞれの u8 リテラルに対応するパックされた文字列リテラルを生成する。生成される `AsUtf8Literal()` は以下のような形になる。
+`ReadOnlySpan<byte>` から `Utf8String` を作成する拡張メソッド `ToUtf8String()` は、ライブラリの `Utf8StringExtensions` クラスに定義されており、その実装は `Utf8String.Create()` を呼び出して動的文字列を作成するだけである。ソースジェネレータは、引数に u8 リテラルを渡している `ToUtf8String()` の呼び出し箇所から u8 リテラルを収集し、u8 リテラルごとに、対応するパックされた文字列リテラルから `Utf8String` を作成するメソッドを生成する。このメソッドは C# のインターセプタ機能 (`[InterceptsLocation]`) を使用し、その u8 リテラルを渡している `ToUtf8String()` の呼び出しを、コンパイル時に自身の呼び出しへ差し替える。u8 リテラル以外を渡している呼び出しは差し替えず、そのまま動的文字列を作成する。コードは以下のような形になる。
 
 ```cs
 // ユーザーコード
-var str = "hello"u8.AsUtf8Literal();
+var str = "hello"u8.ToUtf8String();
+
+// ---------------------------------
+// ライブラリのコード
+public static class Utf8StringExtensions
+{
+    public static Utf8String ToUtf8String(this ReadOnlySpan<byte> utf8Bytes)
+    {
+        return Utf8String.Create(utf8Bytes);
+    }
+}
 
 // ---------------------------------
 // ソースジェネレータの生成コード
-public static Utf8String AsUtf8Literal(this ReadOnlySpan<byte> utf8Literal)
+internal static class __Utf8LiteralInterceptors
 {
-    if (MemoryExtensions.SequenceEqual(utf8Literal, "hello"u8))
+    [InterceptsLocation(1, "...")] // "hello"u8.ToUtf8String() の呼び出し箇所
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Utf8String Literal0(this ReadOnlySpan<byte> utf8Literal)
     {
         return Utf8String.FromPackedLiteral("<パックされた文字列>");
     }
-    return Unreachable();
 }
 ```
-Tier 1 JIT コンパイルでは、インライン化と定数畳み込みが行われ、u8 リテラルから Utf8String を作成してもほとんどの場合はゼロコストであり、ユーザーコード側では直接 u8 リテラルを使用した場合とほぼ同等になる。
+
+差し替えの対象になるのは、引数の式そのものが u8 リテラル (または u8 リテラル同士の連結) である呼び出しのみである。u8 リテラルを代入した変数やプロパティを経由して渡した場合は差し替えられず、動的文字列が作成される。
+
+差し替えられた呼び出し箇所では、その u8 リテラル専用のメソッドが直接呼び出されるため、u8 リテラルを比較して分岐する処理は存在しない。最適化された JIT コンパイル (Tier 1 など) では、インライン化と定数畳み込みによって、アセンブリ内の u8 リテラルの数によらず、ユーザーコード側では直接 u8 リテラルを使用した場合と同等のコードになる。
+
+インターセプタを使用するには、プロジェクトの `InterceptorsNamespaces` プロパティに生成コードの名前空間である `Utf8StringCs` を追加する必要がある。NuGet パッケージに含まれる MSBuild の targets ファイルがこの設定を追加するため、利用者が設定する必要はない。
+
+他のソースジェネレータが生成したコードはソースジェネレータから参照できない場合があるため、その中の `ToUtf8String()` の呼び出しは、u8 リテラルを渡していても差し替えられないことがある。差し替えられなかった呼び出しでは `ToUtf8String()` の実装がそのまま呼び出され、`Utf8String.Create()` によって動的文字列として作成される。ソースジェネレータが動作していない場合も同様に、全ての呼び出しが動的文字列の作成になる。この場合、アロケーションが発生し定数畳み込みもされないが、機能は全て正しく動作する。
 
 > [!CAUTION]
 > `FromPackedLiteral` メソッドは `[EditorBrowsable(EditorBrowsableState.Never)]` でマークされており、ユーザーが直接呼び出すことは想定しない。ソースジェネレータの生成コードから呼び出すために `public` になっているが、バージョン間による API の互換性は保証しない。ユーザーコードから呼び出すコードを書くと、アナライザがコンパイルエラーを出力する。
 
 ### アナライザによる静的安全性の保障
 
-`AsUtf8Literal()` に u8 リテラル以外の `ReadOnlySpan<byte>` を渡すことを禁止するため、アナライザによるコード解析によって u8 リテラル以外はコンパイルエラーとする。
+`FromPackedLiteral` メソッドと、インターセプタとして生成されたメソッドは、ソースジェネレータの生成コードからのみ呼び出すことを想定している。アナライザは、これらのメソッドをユーザーコードから呼び出したり、メソッドグループとして参照したりするコードをコンパイルエラーとする。
 
 ```cs
 // コンパイルエラー
-var str = new byte[] { 0x66, 0x6f, 0x6f }.AsUtf8Literal();
-          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+var str = Utf8String.FromPackedLiteral("\u0003\u0000\u0003\u0000\u6F66\u006F");
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
+
+> [!CAUTION]
+> 以下の使い方は、本ライブラリでは動作を保証しない。
+> - `#pragma warning disable` や `.editorconfig` などによる、アナライザのエラーの抑制
+> - リフレクションによる、ソースジェネレータの生成コードのメソッドの呼び出し
 
 ソースジェネレータとアナライザは C# 向けにのみ提供し、C# 以外の .NET 言語で同等のものは提供しない。したがって、本ライブラリは C# 専用で、VB.NET, F# などの C# 以外の言語では対象外としてコンパイルエラーとする。
 
